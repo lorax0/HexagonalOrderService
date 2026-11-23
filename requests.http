@@ -1,0 +1,72 @@
+@host = http://localhost:8081
+
+### Delivery quote: courier below the threshold → 15.00
+POST {{host}}/api/delivery-cost
+Content-Type: application/json
+
+{
+  "deliveryMethod": "COURIER",
+  "items": [
+    { "productName": "Bread", "quantity": 2, "unitPrice": 5.50 }
+  ]
+}
+
+### Delivery quote: free from 200.00 → 0.00
+POST {{host}}/api/delivery-cost
+Content-Type: application/json
+
+{
+  "deliveryMethod": "COURIER",
+  "items": [
+    { "productName": "Bread", "quantity": 40, "unitPrice": 5.50 }
+  ]
+}
+
+### Place an order → 201 Created (the id is stored for the next requests)
+POST {{host}}/api/orders
+Content-Type: application/json
+
+{
+  "customerName": "John Smith",
+  "deliveryMethod": "PARCEL_LOCKER",
+  "items": [
+    { "productName": "Bread", "quantity": 2, "unitPrice": 5.50 },
+    { "productName": "Milk", "quantity": 1, "unitPrice": 3.99 }
+  ]
+}
+
+> {% client.global.set("orderId", response.body.id); %}
+
+### Get the placed order → 200
+GET {{host}}/api/orders/{{orderId}}
+
+### List orders (newest first)
+GET {{host}}/api/orders
+
+### Unknown order → 404
+GET {{host}}/api/orders/00000000-0000-0000-0000-000000000000
+
+### Invalid data → 400 with a list of field errors
+POST {{host}}/api/orders
+Content-Type: application/json
+
+{
+  "customerName": "",
+  "deliveryMethod": "COURIER",
+  "items": []
+}
+
+### Unknown delivery method → 400 listing the allowed values
+POST {{host}}/api/orders
+Content-Type: application/json
+
+{
+  "customerName": "John Smith",
+  "deliveryMethod": "DRONE",
+  "items": [
+    { "productName": "Bread", "quantity": 1, "unitPrice": 5.50 }
+  ]
+}
+
+### Id that is not a UUID → 400
+GET {{host}}/api/orders/abc

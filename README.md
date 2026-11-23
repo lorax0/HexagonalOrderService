@@ -1,93 +1,213 @@
-# zakupy-architektura
+# Hexagonal Order Service
 
+[![pipeline](https://gitlab.com/lorax0/hexagonal-order-service/badges/main/pipeline.svg)](https://gitlab.com/lorax0/hexagonal-order-service/-/pipelines)
+[![coverage](https://gitlab.com/lorax0/hexagonal-order-service/badges/main/coverage.svg)](https://gitlab.com/lorax0/hexagonal-order-service/-/pipelines)
+![java](https://img.shields.io/badge/java-21-blue)
+![spring boot](https://img.shields.io/badge/spring%20boot-4.1-6db33f)
+[![license](https://img.shields.io/badge/license-MIT-green)](https://gitlab.com/lorax0/hexagonal-order-service/-/blob/main/LICENSE)
 
+A small REST service for placing shop orders and quoting delivery costs, built with
+**hexagonal architecture (ports & adapters)** on Spring Boot. The domain and application
+layers are plain Java with no framework imports. Spring, JPA and HTTP live only in adapters,
+and [ArchUnit](https://www.archunit.org/) tests enforce that.
 
-## Getting started
+The business logic is deliberately small. The project is about structure: how the
+dependencies point, how a persistence adapter can be swapped without touching the core, and
+how errors leave the API.
 
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
+## Features
 
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
+- Place an order, read one order, list all orders (newest first).
+- Delivery quote: courier 15.00, parcel locker 10.00, free from a 200.00 subtotal.
+- Two interchangeable persistence adapters, chosen by Spring profile:
+  JPA + H2 (`h2`, default) and in-memory (`in-memory`).
+- Every error is an [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) `application/problem+json`
+  response, with a per-field list for validation errors.
+- Money is `BigDecimal` with a fixed scale of 2 end to end.
 
-## Add your files
+## Architecture
 
-* [Create](https://docs.gitlab.com/user/project/repository/web_editor/#create-a-file) or [upload](https://docs.gitlab.com/user/project/repository/web_editor/#upload-a-file) files
-* [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-files-to-a-git-repository) or push an existing Git repository with the following command:
+```mermaid
+flowchart LR
+    client([HTTP client])
 
+    subgraph in [Inbound adapter]
+        web[adapter.in.web<br/>controllers, DTOs,<br/>ApiExceptionHandler]
+    end
+
+    subgraph core [Core: no Spring, no Jakarta]
+        portsIn[[application.port.in<br/>use cases]]
+        services[application.service]
+        portsOut[[application.port.out<br/>OrderRepository]]
+        domain[domain<br/>Order, OrderItem,<br/>DeliveryCostPolicy]
+    end
+
+    subgraph out [Outbound adapters]
+        jpa[adapter.out.persistence.jpa<br/>profile h2]
+        mem[adapter.out.persistence.inmemory<br/>profile in-memory]
+    end
+
+    config[configuration<br/>wires services as beans]
+
+    client --> web --> portsIn
+    services -. implements .-> portsIn
+    services --> domain
+    services --> portsOut
+    jpa -. implements .-> portsOut
+    mem -. implements .-> portsOut
+    config --> services
 ```
-cd existing_repo
-git remote add origin https://gitlab.com/lorax0/zakupy-architektura.git
-git branch -M main
-git push -uf origin main
+
+| Package                            | Role                                                                     |
+|------------------------------------|--------------------------------------------------------------------------|
+| `domain.model`, `domain.policy`    | Entities, value objects and the delivery pricing rule. Validate themselves. |
+| `application.port.in` / `.out`     | Use-case interfaces (driving) and the repository port (driven).          |
+| `application.service`              | Use-case implementations. Plain classes, no annotations.                 |
+| `adapter.in.web`                   | REST controllers, request/response records, Bean Validation, error mapping. |
+| `adapter.out.persistence.*`        | JPA entities + Spring Data, or a `ConcurrentHashMap`.                    |
+| `configuration`                    | The only place that knows about both the core and Spring.                |
+
+Rules checked by [`HexagonalArchitectureTest`](src/test/java/com/franciszek/shop/HexagonalArchitectureTest.java):
+
+- layers follow the onion model: adapters → application → domain, never the other way;
+- `domain` and `application` do not depend on `org.springframework..` or `jakarta..`;
+- inbound adapters talk only to input ports, never to services or output ports.
+
+## Running
+
+Requires JDK 21. The Gradle wrapper downloads everything else.
+
+```bash
+./gradlew bootRun                                             # JPA + H2 on :8081
+./gradlew bootRun --args='--spring.profiles.active=in-memory'  # in-memory adapter
 ```
 
-## Integrate with your tools
+The H2 console is at <http://localhost:8081/h2-console> (JDBC URL is printed at startup).
+[`requests.http`](requests.http) has ready-made requests for IntelliJ's HTTP client.
 
-* [Set up project integrations](https://gitlab.com/lorax0/zakupy-architektura/-/settings/integrations)
+## API
 
-## Collaborate with your team
+| Method | Path                 | Description                        | Success |
+|--------|----------------------|------------------------------------|---------|
+| POST   | `/api/orders`        | Place an order                     | 201 + `Location` |
+| GET    | `/api/orders/{id}`   | Get one order                      | 200     |
+| GET    | `/api/orders`        | List orders, newest first          | 200     |
+| POST   | `/api/delivery-cost` | Quote delivery without ordering    | 200     |
 
-* [Invite team members and collaborators](https://docs.gitlab.com/user/project/members/)
-* [Create a new merge request](https://docs.gitlab.com/user/project/merge_requests/creating_merge_requests/)
-* [Automatically close issues from merge requests](https://docs.gitlab.com/user/project/issues/managing_issues/#closing-issues-automatically)
-* [Enable merge request approvals](https://docs.gitlab.com/user/project/merge_requests/approvals/)
-* [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)
+### Place an order
 
-## Test and Deploy
+```bash
+curl -i localhost:8081/api/orders -H 'Content-Type: application/json' -d '{
+  "customerName": "John Smith",
+  "deliveryMethod": "PARCEL_LOCKER",
+  "items": [
+    { "productName": "Bread", "quantity": 2, "unitPrice": 5.50 },
+    { "productName": "Milk", "quantity": 1, "unitPrice": 3.99 }
+  ]
+}'
+```
 
-Use the built-in continuous integration in GitLab.
+```http
+HTTP/1.1 201
+Location: /api/orders/fa3d236e-2eed-423a-9753-8ccbc643511f
+Content-Type: application/json
+```
 
-* [Get started with GitLab CI/CD](https://docs.gitlab.com/ci/quick_start/)
-* [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/user/application_security/sast/)
-* [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/topics/autodevops/requirements/)
-* [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/user/clusters/agent/)
-* [Set up protected environments](https://docs.gitlab.com/ci/environments/protected_environments/)
+```json
+{
+  "id": "fa3d236e-2eed-423a-9753-8ccbc643511f",
+  "customerName": "John Smith",
+  "items": [
+    { "productName": "Bread", "quantity": 2, "unitPrice": 5.50, "totalPrice": 11.00 },
+    { "productName": "Milk", "quantity": 1, "unitPrice": 3.99, "totalPrice": 3.99 }
+  ],
+  "subtotalPrice": 14.99,
+  "deliveryMethod": "PARCEL_LOCKER",
+  "deliveryCost": 10.00,
+  "totalPrice": 24.99,
+  "createdAt": "2026-11-29T18:44:14.704013580Z"
+}
+```
 
-***
+### Delivery quote
 
-# Editing this README
+```bash
+curl localhost:8081/api/delivery-cost -H 'Content-Type: application/json' -d '{
+  "deliveryMethod": "COURIER",
+  "items": [{ "productName": "Bread", "quantity": 40, "unitPrice": 5.50 }]
+}'
+# 0.00  (subtotal 220.00 is above the free delivery threshold)
+```
 
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
+### Errors
 
-## Suggestions for a good README
+All errors use `Content-Type: application/problem+json`:
 
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
+| Status | `title`                  | When                                                        |
+|--------|--------------------------|-------------------------------------------------------------|
+| 400    | `Validation failed`      | Bean Validation failed; `errors` lists every bad field      |
+| 400    | `Malformed request body` | Invalid JSON, wrong type, or an unknown enum value          |
+| 400    | `Invalid parameter`      | Path parameter is not a UUID                                |
+| 404    | `Order not found`        | No order with this id                                       |
+| 404, 405, 415 | HTTP reason phrase | Unknown path, wrong method, wrong content type            |
+| 422    | `Invalid order`          | A domain rule was broken after request validation passed    |
+| 500    | `Internal server error`  | Anything unexpected; logged, details are not exposed        |
 
-## Name
-Choose a self-explaining name for your project.
+```json
+{
+  "title": "Validation failed",
+  "status": 400,
+  "detail": "The request contains invalid data.",
+  "instance": "/api/orders",
+  "errors": [
+    { "field": "customerName", "message": "Customer name is required." },
+    { "field": "items[0].quantity", "message": "Quantity must be greater than zero." }
+  ]
+}
+```
 
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
+```json
+{
+  "title": "Malformed request body",
+  "status": 400,
+  "detail": "Invalid value for field 'deliveryMethod'. Allowed values: COURIER, PARCEL_LOCKER.",
+  "instance": "/api/orders"
+}
+```
 
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
+Validation happens twice on purpose. Bean Validation on the request records gives the
+client a complete list of field errors. The domain constructors enforce the same invariants
+again, so an invalid `Order` cannot exist, whatever adapter it came from.
 
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
+## Tests
 
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
+```bash
+./gradlew check      # tests + ArchUnit + JaCoCo coverage gate (90% lines)
+```
 
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
+| Level          | What                                                                                   |
+|----------------|----------------------------------------------------------------------------------------|
+| Domain         | `Order`, `OrderItem`, `DeliveryCostPolicy`: invariants, money scale, free delivery threshold |
+| Application    | Services with a fixed `Clock` and the in-memory adapter                                |
+| Persistence    | One contract test (`OrderRepositoryContract`) run against **both** adapters            |
+| Web            | `@WebMvcTest` with mocked ports for every error type                                   |
+| End to end     | `@SpringBootTest` + MockMvc, run once per persistence profile                          |
+| Architecture   | ArchUnit layer and dependency rules                                                    |
 
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
+The HTML coverage report is generated at `build/reports/jacoco/test/html/index.html`.
 
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
+## CI
 
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
+[`.gitlab-ci.yml`](.gitlab-ci.yml) runs `./gradlew check bootJar` on every push and merge
+request. It publishes JUnit results, the coverage percentage (badge above) and the jar as
+artifacts. On merge requests a second job turns the JaCoCo report into Cobertura, so
+GitLab shows line coverage in the diff.
 
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
+## Tech stack
 
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
-
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
+Java 21 · Spring Boot 4.1 (Web MVC, Data JPA, Validation) · H2 · JUnit 5 · AssertJ ·
+Mockito · ArchUnit · JaCoCo · Gradle · GitLab CI
 
 ## License
-For open source projects, say how it is licensed.
 
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+[MIT](LICENSE)

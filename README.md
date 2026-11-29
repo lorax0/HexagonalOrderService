@@ -1,212 +1,172 @@
 # Hexagonal Order Service
 
-[![pipeline](https://gitlab.com/lorax0/hexagonal-order-service/badges/main/pipeline.svg)](https://gitlab.com/lorax0/hexagonal-order-service/-/pipelines)
-[![coverage](https://gitlab.com/lorax0/hexagonal-order-service/badges/main/coverage.svg)](https://gitlab.com/lorax0/hexagonal-order-service/-/pipelines)
-![java](https://img.shields.io/badge/java-21-blue)
-![spring boot](https://img.shields.io/badge/spring%20boot-4.1-6db33f)
-[![license](https://img.shields.io/badge/license-MIT-green)](https://gitlab.com/lorax0/hexagonal-order-service/-/blob/main/LICENSE)
+[![pipeline](https://gitlab.com/lorax0/hexagonalorderservice/badges/main/pipeline.svg)](https://gitlab.com/lorax0/hexagonalorderservice/-/pipelines)
+[![coverage](https://gitlab.com/lorax0/hexagonalorderservice/badges/main/coverage.svg)](https://gitlab.com/lorax0/hexagonalorderservice/-/pipelines)
+[![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-A small REST service for placing shop orders and quoting delivery costs, built with
-**hexagonal architecture (ports & adapters)** on Spring Boot. The domain and application
-layers are plain Java with no framework imports. Spring, JPA and HTTP live only in adapters,
-and [ArchUnit](https://www.archunit.org/) tests enforce that.
+REST API of a small shop, written in Java 21 and Spring Boot 4 using hexagonal architecture
+(ports and adapters). There is a product catalog with stock, orders that reserve stock and go
+through `PLACED -> PAID -> SHIPPED` (or `CANCELLED`), and delivery cost quotes.
 
-The business logic is deliberately small. The project is about structure: how the
-dependencies point, how a persistence adapter can be swapped without touching the core, and
-how errors leave the API.
-
-## Features
-
-- Place an order, read one order, list all orders (newest first).
-- Delivery quote: courier 15.00, parcel locker 10.00, free from a 200.00 subtotal.
-- Two interchangeable persistence adapters, chosen by Spring profile:
-  JPA + H2 (`h2`, default) and in-memory (`in-memory`).
-- Every error is an [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) `application/problem+json`
-  response, with a per-field list for validation errors.
-- Money is `BigDecimal` with a fixed scale of 2 end to end.
-
-## Architecture
-
-```mermaid
-flowchart LR
-    client([HTTP client])
-
-    subgraph in [Inbound adapter]
-        web[adapter.in.web<br/>controllers, DTOs,<br/>ApiExceptionHandler]
-    end
-
-    subgraph core [Core: no Spring, no Jakarta]
-        portsIn[[application.port.in<br/>use cases]]
-        services[application.service]
-        portsOut[[application.port.out<br/>OrderRepository]]
-        domain[domain<br/>Order, OrderItem,<br/>DeliveryCostPolicy]
-    end
-
-    subgraph out [Outbound adapters]
-        jpa[adapter.out.persistence.jpa<br/>profile h2]
-        mem[adapter.out.persistence.inmemory<br/>profile in-memory]
-    end
-
-    config[configuration<br/>wires services as beans]
-
-    client --> web --> portsIn
-    services -. implements .-> portsIn
-    services --> domain
-    services --> portsOut
-    jpa -. implements .-> portsOut
-    mem -. implements .-> portsOut
-    config --> services
-```
-
-| Package                            | Role                                                                     |
-|------------------------------------|--------------------------------------------------------------------------|
-| `domain.model`, `domain.policy`    | Entities, value objects and the delivery pricing rule. Validate themselves. |
-| `application.port.in` / `.out`     | Use-case interfaces (driving) and the repository port (driven).          |
-| `application.service`              | Use-case implementations. Plain classes, no annotations.                 |
-| `adapter.in.web`                   | REST controllers, request/response records, Bean Validation, error mapping. |
-| `adapter.out.persistence.*`        | JPA entities + Spring Data, or a `ConcurrentHashMap`.                    |
-| `configuration`                    | The only place that knows about both the core and Spring.                |
-
-Rules checked by [`HexagonalArchitectureTest`](src/test/java/com/franciszek/shop/HexagonalArchitectureTest.java):
-
-- layers follow the onion model: adapters → application → domain, never the other way;
-- `domain` and `application` do not depend on `org.springframework..` or `jakarta..`;
-- inbound adapters talk only to input ports, never to services or output ports.
+The domain and application layers don't use Spring or JPA at all. Everything framework-related
+sits in adapters, and ArchUnit tests check that it stays that way. The main design decisions
+are described in [docs/adr](docs/adr).
 
 ## Running
 
-Requires JDK 21. The Gradle wrapper downloads everything else.
-
 ```bash
-./gradlew bootRun                                             # JPA + H2 on :8081
-./gradlew bootRun --args='--spring.profiles.active=in-memory'  # in-memory adapter
+docker compose up --build
 ```
 
-The H2 console is at <http://localhost:8081/h2-console> (JDBC URL is printed at startup).
-[`requests.http`](requests.http) has ready-made requests for IntelliJ's HTTP client.
+This starts the service on port 8081 with PostgreSQL. Without Docker you need JDK 21:
+
+```bash
+./gradlew bootRun
+```
+
+By default the app uses an in-memory H2 database. Other profiles:
+
+- `postgres` - PostgreSQL, configured with `DB_URL`, `DB_USERNAME` and `DB_PASSWORD`
+  (defaults: `jdbc:postgresql://localhost:5432/orders`, `orders` / `orders`),
+- `in-memory` - no database at all, data is kept in maps.
+
+```bash
+./gradlew bootRun --args='--spring.profiles.active=in-memory'
+```
+
+On startup an empty catalog gets a few sample products, so the API can be tried right away.
+
+Adding products and restocking requires the admin account (HTTP Basic). The credentials are
+set with `SHOP_ADMIN_USERNAME` and `SHOP_ADMIN_PASSWORD`; the default `admin` / `admin` is only
+meant for local runs. Everything else, including placing orders, is public.
+
+Useful URLs:
+
+- Swagger UI: http://localhost:8081/swagger-ui.html
+- health check: http://localhost:8081/actuator/health
+- H2 console (h2 profile): http://localhost:8081/h2-console, JDBC URL `jdbc:h2:mem:orders`
+
+[http/shop-api.http](http/shop-api.http) contains example requests for the IntelliJ HTTP client.
 
 ## API
 
-| Method | Path                 | Description                        | Success |
-|--------|----------------------|------------------------------------|---------|
-| POST   | `/api/orders`        | Place an order                     | 201 + `Location` |
-| GET    | `/api/orders/{id}`   | Get one order                      | 200     |
-| GET    | `/api/orders`        | List orders, newest first          | 200     |
-| POST   | `/api/delivery-cost` | Quote delivery without ordering    | 200     |
+| Method | Path                         | Description                               |
+|--------|------------------------------|-------------------------------------------|
+| GET    | `/api/products`              | list products                             |
+| GET    | `/api/products/{id}`         | get a product                             |
+| POST   | `/api/products`              | add a product (admin)                     |
+| POST   | `/api/products/{id}/restock` | add stock (admin)                         |
+| POST   | `/api/orders`                | place an order                            |
+| GET    | `/api/orders?page=0&size=20` | list orders, newest first                 |
+| GET    | `/api/orders/{id}`           | get an order                              |
+| POST   | `/api/orders/{id}/pay`       | mark as paid                              |
+| POST   | `/api/orders/{id}/ship`      | mark as shipped (only paid orders)        |
+| POST   | `/api/orders/{id}/cancel`    | cancel, stock is returned                 |
+| POST   | `/api/delivery-cost`         | quote the delivery cost                   |
 
-### Place an order
+Placing an order:
 
 ```bash
 curl -i localhost:8081/api/orders -H 'Content-Type: application/json' -d '{
   "customerName": "John Smith",
   "deliveryMethod": "PARCEL_LOCKER",
   "items": [
-    { "productName": "Bread", "quantity": 2, "unitPrice": 5.50 },
-    { "productName": "Milk", "quantity": 1, "unitPrice": 3.99 }
+    { "productId": "51588a68-86df-4683-839d-c5f009248a59", "quantity": 2 },
+    { "productId": "a25769d9-cea3-4897-9bbe-271f2990b3d1", "quantity": 1 }
   ]
 }'
 ```
 
-```http
-HTTP/1.1 201
-Location: /api/orders/fa3d236e-2eed-423a-9753-8ccbc643511f
-Content-Type: application/json
-```
-
 ```json
 {
-  "id": "fa3d236e-2eed-423a-9753-8ccbc643511f",
+  "id": "063bde85-165f-4c5a-adc8-b6f78ef55580",
   "customerName": "John Smith",
+  "status": "PLACED",
   "items": [
-    { "productName": "Bread", "quantity": 2, "unitPrice": 5.50, "totalPrice": 11.00 },
-    { "productName": "Milk", "quantity": 1, "unitPrice": 3.99, "totalPrice": 3.99 }
+    { "productId": "51588a68-86df-4683-839d-c5f009248a59", "productName": "Bread",
+      "quantity": 2, "unitPrice": 5.50, "totalPrice": 11.00 },
+    { "productId": "a25769d9-cea3-4897-9bbe-271f2990b3d1", "productName": "Milk 1 l",
+      "quantity": 1, "unitPrice": 3.99, "totalPrice": 3.99 }
   ],
   "subtotalPrice": 14.99,
   "deliveryMethod": "PARCEL_LOCKER",
   "deliveryCost": 10.00,
   "totalPrice": 24.99,
-  "createdAt": "2026-11-29T18:44:14.704013580Z"
+  "createdAt": "2026-11-29T19:46:05.717683515Z"
 }
 ```
 
-### Delivery quote
+Clients can send an `Idempotency-Key` header with any unique value. If the same request is
+sent again with the same key (for example after a timeout), the API returns the order created
+the first time instead of placing a second one. Using the key for a different request returns 422.
 
-```bash
-curl localhost:8081/api/delivery-cost -H 'Content-Type: application/json' -d '{
-  "deliveryMethod": "COURIER",
-  "items": [{ "productName": "Bread", "quantity": 40, "unitPrice": 5.50 }]
-}'
-# 0.00  (subtotal 220.00 is above the free delivery threshold)
-```
+Names and prices are copied from the catalog when the order is placed. Delivery costs 15.00
+by courier and 10.00 to a parcel locker, and is free for orders of 200.00 or more.
 
 ### Errors
 
-All errors use `Content-Type: application/problem+json`:
-
-| Status | `title`                  | When                                                        |
-|--------|--------------------------|-------------------------------------------------------------|
-| 400    | `Validation failed`      | Bean Validation failed; `errors` lists every bad field      |
-| 400    | `Malformed request body` | Invalid JSON, wrong type, or an unknown enum value          |
-| 400    | `Invalid parameter`      | Path parameter is not a UUID                                |
-| 404    | `Order not found`        | No order with this id                                       |
-| 404, 405, 415 | HTTP reason phrase | Unknown path, wrong method, wrong content type            |
-| 422    | `Invalid order`          | A domain rule was broken after request validation passed    |
-| 500    | `Internal server error`  | Anything unexpected; logged, details are not exposed        |
+Errors are returned as [problem details](https://www.rfc-editor.org/rfc/rfc9457)
+(`application/problem+json`):
 
 ```json
 {
-  "title": "Validation failed",
-  "status": 400,
-  "detail": "The request contains invalid data.",
+  "title": "Insufficient stock",
+  "status": 409,
+  "detail": "Not enough stock for product a25769d9-cea3-4897-9bbe-271f2990b3d1: requested 100, available 49.",
   "instance": "/api/orders",
-  "errors": [
-    { "field": "customerName", "message": "Customer name is required." },
-    { "field": "items[0].quantity", "message": "Quantity must be greater than zero." }
-  ]
+  "productId": "a25769d9-cea3-4897-9bbe-271f2990b3d1",
+  "requested": 100,
+  "available": 49
 }
 ```
 
-```json
-{
-  "title": "Malformed request body",
-  "status": 400,
-  "detail": "Invalid value for field 'deliveryMethod'. Allowed values: COURIER, PARCEL_LOCKER.",
-  "instance": "/api/orders"
-}
+- 400 - invalid request; for validation errors there is an `errors` list with the fields,
+- 401 / 403 - missing credentials or not an admin,
+- 404 - unknown order or product,
+- 409 - not enough stock, or a status change that isn't allowed (e.g. shipping an unpaid order),
+- 422 - request passed validation but breaks a domain rule, or an idempotency key was reused,
+- 500 - unexpected error, details are only logged.
+
+## Project structure
+
+```
+src/main/java/com/franciszek/shop
+├── domain           model, business rules, events
+├── application
+│   ├── port/in      use cases
+│   ├── port/out     repositories, transactions, event publishing
+│   └── service      use case implementations
+├── adapter
+│   ├── in/web       REST controllers
+│   └── out          JPA, in-memory and event adapters
+└── configuration    creates the services and wires them to the adapters
 ```
 
-Validation happens twice on purpose. Bean Validation on the request records gives the
-client a complete list of field errors. The domain constructors enforce the same invariants
-again, so an invalid `Order` cannot exist, whatever adapter it came from.
+Transactions are also a port (`TransactionRunner`), so services don't need `@Transactional`.
+Stock is protected with `SELECT ... FOR UPDATE`, which is checked by a test that sends 20
+concurrent orders for 5 items. Database schema is managed by Flyway.
 
 ## Tests
 
 ```bash
-./gradlew check      # tests + ArchUnit + JaCoCo coverage gate (90% lines)
+./gradlew check     # tests, ArchUnit rules, formatting (Spotless), coverage >= 90%
+./gradlew pitest    # mutation tests for domain and application
 ```
 
-| Level          | What                                                                                   |
-|----------------|----------------------------------------------------------------------------------------|
-| Domain         | `Order`, `OrderItem`, `DeliveryCostPolicy`: invariants, money scale, free delivery threshold |
-| Application    | Services with a fixed `Clock` and the in-memory adapter                                |
-| Persistence    | One contract test (`OrderRepositoryContract`) run against **both** adapters            |
-| Web            | `@WebMvcTest` with mocked ports for every error type                                   |
-| End to end     | `@SpringBootTest` + MockMvc, run once per persistence profile                          |
-| Architecture   | ArchUnit layer and dependency rules                                                    |
-
-The HTML coverage report is generated at `build/reports/jacoco/test/html/index.html`.
+The persistence tests are written once and run against all three adapters (in-memory, H2,
+PostgreSQL). The API tests also run on every profile. PostgreSQL tests use Testcontainers,
+so they need Docker; without it they are skipped locally, but on CI they always run.
 
 ## CI
 
-[`.gitlab-ci.yml`](.gitlab-ci.yml) runs `./gradlew check bootJar` on every push and merge
-request. It publishes JUnit results, the coverage percentage (badge above) and the jar as
-artifacts. On merge requests a second job turns the JaCoCo report into Cobertura, so
-GitLab shows line coverage in the diff.
+The GitLab pipeline builds the project and runs all tests (Docker-in-Docker for
+Testcontainers), runs mutation tests and GitLab's SAST and secret detection, and builds a
+Docker image. Images from `main` and from tags are pushed to the
+[container registry](https://gitlab.com/lorax0/hexagonalorderservice/container_registry):
 
-## Tech stack
-
-Java 21 · Spring Boot 4.1 (Web MVC, Data JPA, Validation) · H2 · JUnit 5 · AssertJ ·
-Mockito · ArchUnit · JaCoCo · Gradle · GitLab CI
+```bash
+docker run -p 8081:8081 registry.gitlab.com/lorax0/hexagonalorderservice:latest
+```
 
 ## License
 

@@ -1,8 +1,9 @@
 package com.franciszek.shop.application.port.out;
 
+import com.franciszek.shop.application.port.Page;
+import com.franciszek.shop.application.port.PageQuery;
 import com.franciszek.shop.domain.model.Order;
 
-import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -12,5 +13,7 @@ public interface OrderRepository {
 
     Optional<Order> findById(UUID id);
 
-    List<Order> findAll();
+    Optional<Order> findByIdForUpdate(UUID id);
+
+    Page<Order> findAll(PageQuery query);
 }

@@ -1,5 +1,7 @@
 package com.franciszek.shop.adapter.out.persistence.inmemory;
 
+import com.franciszek.shop.application.port.Page;
+import com.franciszek.shop.application.port.PageQuery;
 import com.franciszek.shop.application.port.out.OrderRepository;
 import com.franciszek.shop.domain.model.Order;
 import org.springframework.context.annotation.Profile;
@@ -16,6 +18,10 @@ import java.util.concurrent.ConcurrentMap;
 @Profile("in-memory")
 public class InMemoryOrderRepositoryAdapter implements OrderRepository {
 
+    private static final Comparator<Order> NEWEST_FIRST = Comparator.comparing(Order::createdAt)
+            .thenComparing(order -> order.id().toString())
+            .reversed();
+
     private final ConcurrentMap<UUID, Order> orders = new ConcurrentHashMap<>();
 
     @Override
@@ -30,10 +36,15 @@ public class InMemoryOrderRepositoryAdapter implements OrderRepository {
     }
 
     @Override
-    public List<Order> findAll() {
-        return orders.values().stream()
-                .sorted(Comparator.comparing(Order::createdAt)
-                        .thenComparing(order -> order.id().toString()).reversed())
-                .toList();
+    public Optional<Order> findByIdForUpdate(UUID id) {
+        return findById(id);
+    }
+
+    @Override
+    public Page<Order> findAll(PageQuery query) {
+        List<Order> all = orders.values().stream().sorted(NEWEST_FIRST).toList();
+        List<Order> content =
+                all.stream().skip(query.offset()).limit(query.size()).toList();
+        return new Page<>(content, query.page(), query.size(), all.size());
     }
 }

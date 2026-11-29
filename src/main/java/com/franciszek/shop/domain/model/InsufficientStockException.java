@@ -1,0 +1,30 @@
+package com.franciszek.shop.domain.model;
+
+import java.util.UUID;
+
+public class InsufficientStockException extends RuntimeException {
+
+    private final UUID productId;
+    private final int requested;
+    private final int available;
+
+    public InsufficientStockException(UUID productId, int requested, int available) {
+        super("Not enough stock for product %s: requested %d, available %d."
+                .formatted(productId, requested, available));
+        this.productId = productId;
+        this.requested = requested;
+        this.available = available;
+    }
+
+    public UUID productId() {
+        return productId;
+    }
+
+    public int requested() {
+        return requested;
+    }
+
+    public int available() {
+        return available;
+    }
+}

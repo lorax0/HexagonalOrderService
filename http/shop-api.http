@@ -1,0 +1,105 @@
+@host = http://localhost:8081
+
+### List products
+GET {{host}}/api/products
+
+### Add a product
+POST {{host}}/api/products
+Authorization: Basic admin admin
+Content-Type: application/json
+
+{ "name": "Bread", "unitPrice": 5.50, "stock": 10 }
+
+> {% client.global.set("productId", response.body.id); %}
+
+### Restock
+POST {{host}}/api/products/{{productId}}/restock
+Authorization: Basic admin admin
+Content-Type: application/json
+
+{ "quantity": 5 }
+
+### Delivery cost
+POST {{host}}/api/delivery-cost
+Content-Type: application/json
+
+{
+  "deliveryMethod": "COURIER",
+  "items": [{ "productId": "{{productId}}", "quantity": 2 }]
+}
+
+### Place an order
+POST {{host}}/api/orders
+Content-Type: application/json
+
+{
+  "customerName": "John Smith",
+  "deliveryMethod": "PARCEL_LOCKER",
+  "items": [{ "productId": "{{productId}}", "quantity": 2 }]
+}
+
+> {% client.global.set("orderId", response.body.id); %}
+
+### Add a product without logging in (401)
+POST {{host}}/api/products
+Content-Type: application/json
+
+{ "name": "Milk", "unitPrice": 3.99, "stock": 10 }
+
+### Place an order with an idempotency key (run twice, the second call returns the same order)
+POST {{host}}/api/orders
+Idempotency-Key: 2f1c9a3e-demo
+Content-Type: application/json
+
+{
+  "customerName": "John Smith",
+  "deliveryMethod": "COURIER",
+  "items": [{ "productId": "{{productId}}", "quantity": 1 }]
+}
+
+### Get the order
+GET {{host}}/api/orders/{{orderId}}
+
+### Pay
+POST {{host}}/api/orders/{{orderId}}/pay
+
+### Ship
+POST {{host}}/api/orders/{{orderId}}/ship
+
+### Cancel (409, the order is already shipped)
+POST {{host}}/api/orders/{{orderId}}/cancel
+
+### List orders
+GET {{host}}/api/orders?page=0&size=10
+
+### Not enough stock (409)
+POST {{host}}/api/orders
+Content-Type: application/json
+
+{
+  "customerName": "John Smith",
+  "deliveryMethod": "COURIER",
+  "items": [{ "productId": "{{productId}}", "quantity": 1000 }]
+}
+
+### Invalid data (400)
+POST {{host}}/api/orders
+Content-Type: application/json
+
+{ "customerName": "", "deliveryMethod": "COURIER", "items": [] }
+
+### Unknown delivery method (400)
+POST {{host}}/api/orders
+Content-Type: application/json
+
+{
+  "customerName": "John Smith",
+  "deliveryMethod": "DRONE",
+  "items": [{ "productId": "{{productId}}", "quantity": 1 }]
+}
+
+### Unknown order (404)
+GET {{host}}/api/orders/00000000-0000-0000-0000-000000000000
+
+### Invalid page size (400)
+GET {{host}}/api/orders?size=500

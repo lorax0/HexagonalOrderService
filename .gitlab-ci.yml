@@ -1,6 +1,12 @@
+include:
+  - template: Jobs/SAST.gitlab-ci.yml
+  - template: Jobs/Secret-Detection.gitlab-ci.yml
+
 stages:
   - build
+  - test
   - report
+  - publish
 
 default:
   image: eclipse-temurin:21-jdk
@@ -25,10 +31,20 @@ workflow:
     - if: $CI_COMMIT_BRANCH
     - if: $CI_COMMIT_TAG
 
-# Unit tests, Spring slices, end-to-end tests on both adapters,
-# ArchUnit rules and the JaCoCo coverage gate (check), then the executable jar.
+.docker:
+  services:
+    - name: docker:28-dind
+      alias: docker
+      command: ["--tls=false"]
+  variables:
+    DOCKER_HOST: "tcp://docker:2375"
+    DOCKER_TLS_CERTDIR: ""
+
 build:
   stage: build
+  extends: .docker
+  variables:
+    TESTCONTAINERS_HOST_OVERRIDE: "docker"
   script:
     - ./gradlew check bootJar --console=plain
     - |
@@ -45,7 +61,17 @@ build:
       junit: build/test-results/test/**/TEST-*.xml
     expire_in: 1 week
 
-# Converts the JaCoCo report to Cobertura so GitLab shows coverage in the merge request diff.
+mutation-tests:
+  stage: test
+  needs: []
+  script:
+    - ./gradlew pitest --console=plain
+  artifacts:
+    when: always
+    paths:
+      - build/reports/pitest/
+    expire_in: 1 week
+
 coverage-report:
   stage: report
   needs: [build]
@@ -61,3 +87,21 @@ coverage-report:
         path: build/cobertura.xml
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  cache: []
+
+docker-image:
+  stage: publish
+  extends: .docker
+  image: docker:28
+  needs: [build]
+  cache: []
+  script:
+    - docker build --pull -t "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA" .
+    - |
+      if [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ] || [ -n "$CI_COMMIT_TAG" ]; then
+        echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+        docker push "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA"
+        TARGET_TAG="${CI_COMMIT_TAG:-latest}"
+        docker tag "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA" "$CI_REGISTRY_IMAGE:$TARGET_TAG"
+        docker push "$CI_REGISTRY_IMAGE:$TARGET_TAG"
+      fi

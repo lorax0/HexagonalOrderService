@@ -6,8 +6,14 @@ import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 
-public record Order(UUID id, String customerName, List<OrderItem> items,
-                    DeliveryMethod deliveryMethod, BigDecimal deliveryCost, Instant createdAt) {
+public record Order(
+        UUID id,
+        String customerName,
+        List<OrderItem> items,
+        DeliveryMethod deliveryMethod,
+        BigDecimal deliveryCost,
+        OrderStatus status,
+        Instant createdAt) {
 
     static final int MAX_CUSTOMER_NAME_LENGTH = 200;
 
@@ -15,6 +21,7 @@ public record Order(UUID id, String customerName, List<OrderItem> items,
         Objects.requireNonNull(id, "Order id is required.");
         Objects.requireNonNull(createdAt, "Order timestamp is required.");
         Objects.requireNonNull(deliveryMethod, "Delivery method is required.");
+        Objects.requireNonNull(status, "Order status is required.");
 
         customerName = customerName == null ? null : customerName.strip();
         if (customerName == null || customerName.isEmpty() || customerName.length() > MAX_CUSTOMER_NAME_LENGTH) {
@@ -32,9 +39,26 @@ public record Order(UUID id, String customerName, List<OrderItem> items,
         deliveryCost = Money.normalize(deliveryCost);
     }
 
-    public static Order place(String customerName, List<OrderItem> items, DeliveryMethod deliveryMethod,
-                              BigDecimal deliveryCost, Instant createdAt) {
-        return new Order(UUID.randomUUID(), customerName, items, deliveryMethod, deliveryCost, createdAt);
+    public static Order place(
+            String customerName,
+            List<OrderItem> items,
+            DeliveryMethod deliveryMethod,
+            BigDecimal deliveryCost,
+            Instant createdAt) {
+        return new Order(
+                UUID.randomUUID(), customerName, items, deliveryMethod, deliveryCost, OrderStatus.PLACED, createdAt);
+    }
+
+    public Order pay() {
+        return changeStatusTo(OrderStatus.PAID);
+    }
+
+    public Order ship() {
+        return changeStatusTo(OrderStatus.SHIPPED);
+    }
+
+    public Order cancel() {
+        return changeStatusTo(OrderStatus.CANCELLED);
     }
 
     public BigDecimal subtotalPrice() {
@@ -43,5 +67,12 @@ public record Order(UUID id, String customerName, List<OrderItem> items,
 
     public BigDecimal totalPrice() {
         return subtotalPrice().add(deliveryCost);
+    }
+
+    private Order changeStatusTo(OrderStatus target) {
+        if (!status.canChangeTo(target)) {
+            throw new IllegalOrderStateException(id, status, target);
+        }
+        return new Order(id, customerName, items, deliveryMethod, deliveryCost, target, createdAt);
     }
 }

@@ -9,9 +9,6 @@ import java.math.BigDecimal;
 import java.util.List;
 import java.util.Objects;
 
-/**
- * Courier 15.00, parcel locker 10.00, free for a subtotal of 200.00 or more.
- */
 public class DeliveryCostPolicy {
 
     static final BigDecimal FREE_DELIVERY_THRESHOLD = new BigDecimal("200.00");
